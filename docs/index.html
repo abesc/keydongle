@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111214">
+<title>KeyDongle</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1b1d21; --key: #2a2d33; --key-down: #3d424b;
+    --text: #e8e9eb; --muted: #8b9099; --accent: #4f9dff; --ok: #3ecf8e; --warn: #f5b942; --bad: #ff6b6b;
+    --r: 10px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    user-select: none; -webkit-user-select: none; overscroll-behavior: none; }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; flex: 1; }
+  #status { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+  .dot.ok { background: var(--ok); } .dot.busy { background: var(--warn); }
+  .pill { font-size: 11px; padding: 2px 6px; border-radius: 99px; background: var(--key); color: var(--muted); }
+  .pill.on { background: var(--warn); color: #111; }
+  button { font: inherit; color: var(--text); background: var(--key); border: 0; border-radius: var(--r);
+    padding: 0 6px; min-height: 44px; touch-action: manipulation; }
+  button:active, button.down { background: var(--key-down); }
+  button.primary { background: var(--accent); color: #fff; padding: 0 16px; }
+  button.toggle.on { background: var(--accent); color: #fff; }
+  nav { display: flex; gap: 6px; padding: 0 12px 8px; }
+  nav button { flex: 1; min-height: 36px; font-size: 14px; background: var(--panel); color: var(--muted); }
+  nav button.active { background: var(--key); color: var(--text); }
+  main { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 0 12px 12px; gap: 8px; }
+  section { display: none; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
+  section.active { display: flex; }
+  #pad { flex: 1; background: var(--panel); border-radius: 14px; touch-action: none; position: relative;
+    display: flex; align-items: center; justify-content: center; color: #3a3e46; font-size: 13px; min-height: 160px; }
+  .row { display: flex; gap: 6px; }
+  .row > * { flex: 1; }
+  .grid { display: grid; gap: 6px; }
+  .g4 { grid-template-columns: repeat(4, 1fr); } .g6 { grid-template-columns: repeat(6, 1fr); }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .label { font-size: 12px; color: var(--muted); margin: 6px 2px 0; text-transform: uppercase; letter-spacing: .04em; }
+  textarea, input, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid #2c2f36;
+    border-radius: var(--r); padding: 10px; width: 100%; user-select: text; -webkit-user-select: text; }
+  #live { min-height: 44px; height: 44px; resize: none; }
+  #compose { flex: 1; min-height: 120px; resize: none; }
+  .scroll { overflow-y: auto; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+  .snip { display: flex; gap: 6px; }
+  .snip button:first-child { flex: 1; text-align: left; padding: 0 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .snip button:last-child { width: 44px; flex: none; color: var(--muted); }
+  #msg { font-size: 13px; color: var(--muted); padding: 0 12px; min-height: 18px; }
+  #msg.err { color: var(--bad); }
+  .note { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>KeyDongle</h1>
+  <div id="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span>
+    <span class="pill" id="hostPill">—</span><span class="pill" id="capsPill">CAPS</span></div>
+  <button class="primary" id="connectBtn">Connect</button>
+</header>
+<div id="msg"></div>
+<nav>
+  <button data-tab="pad" class="active">Trackpad</button>
+  <button data-tab="keys">Keys</button>
+  <button data-tab="text">Text</button>
+</nav>
+<main>
+  <!-- Trackpad + live typing -->
+  <section id="tab-pad" class="active">
+    <textarea id="live" placeholder="Tap here to type live…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+    <div class="row mods"></div>
+    <div id="pad">1 finger: move · tap: click · 2 fingers: scroll · 2-finger tap: right-click</div>
+    <div class="row">
+      <button data-mouse="1">Left</button>
+      <button class="toggle" id="dragBtn">Hold</button>
+      <button data-mouse="2">Right</button>
+    </div>
+    <div class="row">
+      <label class="note" style="display:flex;align-items:center;gap:8px">Speed
+        <input type="range" id="speed" min="0.5" max="4" step="0.1" value="1.8" style="padding:0"></label>
+    </div>
+  </section>
+
+  <!-- Special keys -->
+  <section id="tab-keys">
+    <div class="scroll">
+      <div class="row mods"></div>
+      <div class="label">Keys</div>
+      <div class="grid g4" id="navKeys"></div>
+      <div class="label">Function</div>
+      <div class="grid g6" id="fKeys"></div>
+      <div class="label">Shortcuts</div>
+      <div class="grid g3" id="combos"></div>
+      <div class="label">Media</div>
+      <div class="grid g6" id="media"></div>
+      <div class="label">Boot menu helper</div>
+      <div class="note">Tap a key repeatedly while the target reboots, for BIOS or boot-menu keys.</div>
+      <div class="row">
+        <select id="spamKey"><option>F2</option><option>F12</option><option>Del</option><option>Esc</option>
+          <option>F10</option><option>F11</option><option>F9</option><option>F8</option></select>
+        <button class="toggle" id="spamBtn">Start</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Compose & saved text -->
+  <section id="tab-text">
+    <textarea id="compose" placeholder="Write text, then send it to the computer in one go." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+    <div class="row">
+      <button class="primary" id="sendText">Send</button>
+      <button id="sendTextEnter">Send + Enter</button>
+      <button id="saveSnip">Save</button>
+    </div>
+    <div class="note">Typed with the US layout; the target should use US/English keyboard layout. Non-ASCII characters are skipped.</div>
+    <div class="label">Saved</div>
+    <div class="scroll" id="snips"></div>
+  </section>
+</main>
+
+<script>
+// Must match src/main.cpp
+const SERVICE = '6b0d0001-4b45-5944-4f4e-474c45000000';
+const CMD     = '6b0d0002-4b45-5944-4f4e-474c45000000';
+const STATUS  = '6b0d0003-4b45-5944-4f4e-474c45000000';
+const OP = { KEY: 1, TEXT: 2, REL: 3, ABS: 4, CONSUMER: 5, RELEASE: 6, PING: 7 };
+const MOD = { Ctrl: 1, Shift: 2, Alt: 4, Win: 8 };
+const HID = { Enter: 0x28, Esc: 0x29, Bksp: 0x2A, Tab: 0x2B, Space: 0x2C, PrtSc: 0x46, Ins: 0x49, Home: 0x4A,
+  PgUp: 0x4B, Del: 0x4C, End: 0x4D, PgDn: 0x4E, '→': 0x4F, '←': 0x50, '↓': 0x51, '↑': 0x52 };
+for (let i = 1; i <= 12; i++) HID['F' + i] = 0x39 + i;
+const letter = c => 0x04 + c.charCodeAt(0) - 97;
+const CHUNK = 180;  // stays under iOS's usual 185-byte MTU
+
+const $ = id => document.getElementById(id);
+let dev = null, cmdChar = null, connected = false;
+
+// ---------- BLE ----------
+function say(text, err = false) { $('msg').textContent = text; $('msg').className = err ? 'err' : ''; }
+function setConn(state, text) {
+  $('dot').className = 'dot ' + (state === 'ok' ? 'ok' : state === 'busy' ? 'busy' : '');
+  $('statusText').textContent = text;
+  $('connectBtn').textContent = state === 'ok' ? 'Disconnect' : 'Connect';
+  connected = state === 'ok';
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    say('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy app.', true);
+    return;
+  }
+  try {
+    setConn('busy', 'Pairing…');
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    dev.addEventListener('gattserverdisconnected', onDisconnected);
+    say('If iOS asks for a code, type the one on the dongle’s screen.');
+    const gatt = await dev.gatt.connect();
+    const svc = await gatt.getPrimaryService(SERVICE);
+    cmdChar = await svc.getCharacteristic(CMD);
+    const st = await svc.getCharacteristic(STATUS);
+    st.addEventListener('characteristicvaluechanged', e => showStatus(e.target.value));
+    await st.startNotifications();        // needs an encrypted link: triggers pairing
+    showStatus(await st.readValue());
+    setConn('ok', dev.name || 'Connected');
+    say('');
+  } catch (e) {
+    setConn('', 'Not connected');
+    say(e.message.includes('cancel') ? '' : 'Could not connect: ' + e.message +
+        ' (new phone? press the dongle’s button to open pairing)', true);
+  }
+}
+function onDisconnected() { cmdChar = null; setConn('', 'Disconnected'); stopSpam(); }
+$('connectBtn').onclick = () => connected && dev ? dev.gatt.disconnect() : connect();
+
+function showStatus(dv) {
+  const s = Object.fromEntries(new TextDecoder().decode(dv).split(';').map(kv => kv.split('=')));
+  $('hostPill').textContent = s.usb === '0' ? 'no USB' : s.host === 'bios' ? 'BIOS' : 'OS';
+  $('capsPill').classList.toggle('on', s.caps === '1');
+}
+
+// GATT allows one operation at a time: serialize every write.
+let chain = Promise.resolve();
+function send(bytes) {
+  if (!cmdChar) return Promise.resolve();
+  const data = new Uint8Array(bytes);
+  chain = chain.then(() => cmdChar.writeValueWithoutResponse(data)).catch(e => say('Send failed: ' + e.message, true));
+  return chain;
+}
+
+// ---------- keyboard ----------
+const sticky = new Set();
+function stickyMods() { let m = 0; sticky.forEach(k => m |= MOD[k]); return m; }
+function clearSticky() { sticky.clear(); document.querySelectorAll('[data-mod]').forEach(b => b.classList.remove('on')); }
+
+function tap(usage, mods = 0) {
+  mods |= stickyMods();
+  send([OP.KEY, mods, usage]);
+  send([OP.KEY, 0]);
+  clearSticky();
+}
+function typeText(str) {
+  const bytes = [...str].map(c => c.charCodeAt(0)).filter(c => c < 128);
+  for (let i = 0; i < bytes.length; i += CHUNK - 1) send([OP.TEXT, ...bytes.slice(i, i + CHUNK - 1)]);
+}
+
+// Sticky modifier rows (one-shot: apply to the next key, then clear)
+document.querySelectorAll('.mods').forEach(row => {
+  for (const name of Object.keys(MOD)) {
+    const b = document.createElement('button');
+    b.textContent = name === 'Win' ? 'Win/⌘' : name;
+    b.className = 'toggle'; b.dataset.mod = name;
+    b.onclick = () => {
+      sticky.has(name) ? sticky.delete(name) : sticky.add(name);
+      document.querySelectorAll(`[data-mod="${name}"]`).forEach(x => x.classList.toggle('on', sticky.has(name)));
+    };
+    row.appendChild(b);
+  }
+});
+
+function keyButtons(container, names) {
+  for (const n of names) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    b.onclick = () => tap(HID[n]);
+    $(container).appendChild(b);
+  }
+}
+keyButtons('navKeys', ['Esc', 'Tab', 'Enter', 'Bksp', 'Ins', 'Del', 'Home', 'End', 'PgUp', '↑', 'PgDn', 'PrtSc', '←', '↓', '→', 'Space']);
+keyButtons('fKeys', Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)));
+
+const COMBOS = [
+  ['Ctrl+Alt+Del', MOD.Ctrl | MOD.Alt, HID.Del], ['Alt+Tab', MOD.Alt, HID.Tab], ['Alt+F4', MOD.Alt, HID.F4],
+  ['Win', MOD.Win, 0], ['⌘ Space', MOD.Win, HID.Space], ['⌘ Tab', MOD.Win, HID.Tab],
+  ['Copy', MOD.Ctrl, letter('c')], ['Paste', MOD.Ctrl, letter('v')], ['Select all', MOD.Ctrl, letter('a')],
+  ['⌘C', MOD.Win, letter('c')], ['⌘V', MOD.Win, letter('v')], ['Lock (Win+L)', MOD.Win, letter('l')],
+];
+for (const [name, mods, key] of COMBOS) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => tap(key, mods);
+  $('combos').appendChild(b);
+}
+
+const MEDIA = [['🔇', 0xE2], ['🔉', 0xEA], ['🔊', 0xE9], ['⏮', 0xB6], ['⏯', 0xCD], ['⏭', 0xB5]];
+for (const [name, usage] of MEDIA) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => send([OP.CONSUMER, usage & 0xFF, usage >> 8]);
+  $('media').appendChild(b);
+}
+
+// Live typing: keep a placeholder char in the box so Backspace always fires.
+const live = $('live');
+const SEED = ' ';
+live.value = SEED;
+live.addEventListener('beforeinput', e => {
+  e.preventDefault();
+  if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
+    const t = e.data ?? e.dataTransfer?.getData('text') ?? '';
+    if (sticky.size && t.length === 1 && /[a-z]/i.test(t)) tap(letter(t.toLowerCase()));
+    else typeText(t);
+  } else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') tap(HID.Enter);
+  else if (e.inputType.startsWith('deleteContentBackward')) tap(HID.Bksp);
+  else if (e.inputType.startsWith('deleteContentForward')) tap(HID.Del);
+  else if (e.inputType === 'insertFromPaste') typeText(e.dataTransfer?.getData('text') ?? '');
+});
+live.addEventListener('input', () => { live.value = SEED; });
+
+// ---------- boot-key spam ----------
+let spamTimer = null;
+function stopSpam() { clearInterval(spamTimer); spamTimer = null; $('spamBtn').textContent = 'Start'; $('spamBtn').classList.remove('on'); }
+$('spamBtn').onclick = () => {
+  if (spamTimer) return stopSpam();
+  const k = HID[$('spamKey').value];
+  spamTimer = setInterval(() => { send([OP.KEY, 0, k]); send([OP.KEY, 0]); }, 250);
+  $('spamBtn').textContent = 'Stop'; $('spamBtn').classList.add('on');
+};
+
+// ---------- trackpad ----------
+const pad = $('pad');
+let buttons = 0, dragLock = false;
+const pts = new Map();
+let acc = { x: 0, y: 0, w: 0 }, flushPending = false;
+let gesture = null;  // {start, maxFingers, moved}
+
+function mouseFlush() {
+  flushPending = false;
+  while (acc.x || acc.y || acc.w) {
+    const clamp = v => Math.max(-127, Math.min(127, Math.trunc(v)));
+    const dx = clamp(acc.x), dy = clamp(acc.y), dw = clamp(acc.w);
+    if (!dx && !dy && !dw) break;
+    acc.x -= dx; acc.y -= dy; acc.w -= dw;
+    send([OP.REL, buttons, dx & 0xFF, dy & 0xFF, dw & 0xFF]);
+  }
+}
+function queueMove(dx, dy, dw = 0) {
+  acc.x += dx; acc.y += dy; acc.w += dw;
+  if (!flushPending) { flushPending = true; setTimeout(mouseFlush, 16); }
+}
+function click(b) {
+  send([OP.REL, buttons | b, 0, 0, 0]);
+  send([OP.REL, buttons, 0, 0, 0]);
+}
+
+pad.addEventListener('pointerdown', e => {
+  pad.setPointerCapture(e.pointerId);
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 1) gesture = { start: performance.now(), maxFingers: 1, moved: 0 };
+  else gesture.maxFingers = Math.max(gesture.maxFingers, pts.size);
+});
+pad.addEventListener('pointermove', e => {
+  const p = pts.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  gesture.moved += Math.abs(dx) + Math.abs(dy);
+  const speed = +$('speed').value;
+  if (pts.size === 1) {
+    // a little acceleration: fast swipes go further
+    const accel = 1 + Math.min(2, Math.hypot(dx, dy) / 12);
+    queueMove(dx * speed * accel, dy * speed * accel);
+  } else if (pts.size === 2 && e.pointerId === [...pts.keys()][0]) {
+    queueMove(0, 0, -dy / 6);
+  }
+});
+function pointerEnd(e) {
+  if (!pts.delete(e.pointerId) || pts.size) return;
+  const quick = performance.now() - gesture.start < 250 && gesture.moved < 12;
+  if (quick) click(gesture.maxFingers >= 2 ? 2 : 1);
+}
+pad.addEventListener('pointerup', pointerEnd);
+pad.addEventListener('pointercancel', pointerEnd);
+
+document.querySelectorAll('[data-mouse]').forEach(b => b.onclick = () => click(+b.dataset.mouse));
+$('dragBtn').onclick = () => {
+  dragLock = !dragLock;
+  buttons = dragLock ? 1 : 0;
+  $('dragBtn').classList.toggle('on', dragLock);
+  send([OP.REL, buttons, 0, 0, 0]);
+};
+
+// ---------- compose & saved snippets ----------
+const SNIP_KEY = 'keydongle.snippets';
+const loadSnips = () => JSON.parse(localStorage.getItem(SNIP_KEY) || '[]');
+function renderSnips() {
+  const box = $('snips'); box.innerHTML = '';
+  loadSnips().forEach((s, i) => {
+    const row = document.createElement('div'); row.className = 'snip';
+    const go = document.createElement('button'); go.textContent = s.replace(/\n/g, ' ⏎ ');
+    go.onclick = () => typeText(s);
+    const del = document.createElement('button'); del.textContent = '✕';
+    del.onclick = () => { const a = loadSnips(); a.splice(i, 1); localStorage.setItem(SNIP_KEY, JSON.stringify(a)); renderSnips(); };
+    row.append(go, del); box.appendChild(row);
+  });
+  if (!box.children.length) box.innerHTML = '<div class="note">Nothing saved yet. Avoid saving passwords here: they are stored unencrypted in this browser.</div>';
+}
+$('sendText').onclick = () => typeText($('compose').value);
+$('sendTextEnter').onclick = () => { typeText($('compose').value); tap(HID.Enter); };
+$('saveSnip').onclick = () => {
+  const t = $('compose').value; if (!t) return;
+  const a = loadSnips(); a.unshift(t); localStorage.setItem(SNIP_KEY, JSON.stringify(a.slice(0, 60))); renderSnips();
+};
+renderSnips();
+
+// ---------- tabs ----------
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab));
+});
+
+// Release everything if the page is hidden mid-gesture.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopSpam(); dragLock = false; buttons = 0; $('dragBtn').classList.remove('on'); send([OP.RELEASE]); }
+});
+</script>
+</body>
+</html>
