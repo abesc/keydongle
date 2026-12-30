@@ -84,15 +84,14 @@ Top right shows `OS`, `BIOS` (boot protocol: keyboard only, mouse ignored) or `n
 ## Tested
 
 2026-12-30, on a real T-Dongle S3: flashing, the screen, USB keyboard and mouse on a Mac, and
-control from an iPhone in Bluefy and over the dongle's own Wi-Fi (on at boot, default password),
-the 80 MHz clock, screen dimming and sleep, and the temperature reading.
+control from an iPhone in Bluefy and over the dongle's own Wi-Fi (on at boot, default password or
+your own), the 80 MHz clock, screen dimming and sleep, and the temperature reading.
 
 If the screen on another board is blank, mirrored or the wrong colours, adjust the TFT flags in
 `platformio.ini`.
 
 ## Not verified yet
 
-- Setting your own Wi-Fi password from the page.
 - Behaviour in real BIOSes, and how quickly the phone reconnects after the target reboots.
 
 ## Ideas
