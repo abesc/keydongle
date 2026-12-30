@@ -2,11 +2,11 @@
 
 DIY take on the [Openterface KeyMod](https://openterface.com/keymod/), built on a LilyGO
 T-Dongle S3. Plug it into any computer and it shows up as a USB keyboard and mouse, with no
-driver, and it works in BIOS/UEFI. Your iPhone drives it over Bluetooth LE, or any phone or
-laptop drives it over the dongle's own Wi-Fi.
+driver, and it works in BIOS/UEFI. Any phone or laptop drives it over
+the dongle's own Wi-Fi, or an iPhone over Bluetooth LE.
 
 - `src/main.cpp`: firmware (Arduino core 3.x, NimBLE)
-- `src/wifi_ctl.cpp`: optional Wi-Fi network and web server (off at boot)
+- `src/wifi_ctl.cpp`: Wi-Fi network and web server
 - `docs/index.html`: controller page, for both Bluetooth and Wi-Fi: trackpad, live typing, special keys,
   shortcuts, media keys, BIOS-key repeat, compose & saved text
 - `PROTOCOL.md`: the BLE command format, if you want to drive it from something else
@@ -22,7 +22,29 @@ uvx --python 3.13 --from platformio pio run -t upload
 Unplug and plug it back in after flashing. Because the USB port is the keyboard, there is no
 serial monitor. Every later flash also needs the button held while plugging in.
 
-## Pair the iPhone
+## Control over Wi-Fi (the default)
+
+Works in any browser. Wi-Fi comes on every time the dongle is plugged in.
+
+1. Join the `KeyDongle` network: scan the code on the dongle's screen or type the password.
+2. Open http://192.168.4.1 (`http`, not `https`), or scan the code the screen shows next.
+   Bookmark it or add it to the Home Screen.
+
+The default password is `87654321`. A phone that has joined once can rejoin by itself.
+
+**Set your own password** on the page's **Wi-Fi** tab, then join again with it. The default is public,
+and anyone in range who knows the password can type on the computer. Yours is stored only on the
+dongle.
+
+- The password shows for 2 minutes after plugging in. Short-press the button to show it again.
+- Double-press the button to turn Wi-Fi off or on until the next replug.
+- One page controls at a time; the newest one takes over.
+- The network has no internet. If the phone asks, choose to stay connected.
+- Hold the button 5 s to go back to the default password (also forgets Bluetooth phones).
+- Saved text is kept per address, so snippets saved in Bluefy don't appear here.
+- After changing `docs/index.html`, reflash: the dongle carries its own copy.
+
+## Control over Bluetooth
 
 Safari has no Web Bluetooth, so use the free **Bluefy** browser on iPhone.
 
@@ -39,32 +61,16 @@ Settings → Bluetooth, or the iPhone will keep failing to reconnect.
 Security: only a phone that has seen the code on the dongle's screen can pair. Outside the
 pairing window no code is shown, and any bond made anyway is deleted at once.
 
-## Wi-Fi control (no Bluefy needed)
-
-Bluetooth is the default; Wi-Fi is off every time the dongle is plugged in.
-
-1. Double-press the button. The screen shows the password and a QR code.
-2. Join the `KeyDongle` network: scan the code or type the password.
-3. The screen now shows a code for the page. Scan it, or open http://192.168.4.1 (`http`, not
-   `https`).
-
-Double-press again to turn Wi-Fi off. It also turns itself off after 5 minutes with no page
-connected, or 30 minutes with a page open but unused. Bluetooth keeps working meanwhile.
-
-- One page controls at a time; the newest one takes over.
-- The network has no internet. If the phone asks, choose to stay connected.
-- The password is random and stays the same between uses. Holding the button 5 s replaces it.
-- Saved text is kept per address, so snippets saved in Bluefy don't appear here.
-- After changing `docs/index.html`, reflash: the dongle carries its own copy.
-
 ## Screen and LED
 
 | Screen | LED | Meaning |
 |---|---|---|
-| Waiting | dim blue | advertising, no phone |
-| Pairing open | cyan | new phones may pair |
+| Waiting | dim blue | Wi-Fi off, Bluetooth waiting |
+| Pairing open | cyan | Wi-Fi off, new Bluetooth phones may pair |
 | Pairing code 123456 | yellow | type this on the phone |
-| Wi-Fi + password | magenta | Wi-Fi on, waiting for a device or page |
+| Wi-Fi + password | magenta | join the network |
+| Wi-Fi ready | dim magenta | password hidden; press the button to show it |
+| Joined | magenta | open the page |
 | Connected | green | ready |
 
 Top right shows `OS`, `BIOS` (boot protocol: keyboard only, mouse ignored) or `no USB`.
@@ -72,13 +78,15 @@ Top right shows `OS`, `BIOS` (boot protocol: keyboard only, mouse ignored) or `n
 ## Tested
 
 2026-12-30, on a real T-Dongle S3: flashing, the screen, USB keyboard and mouse on a Mac, and
-control from an iPhone in Bluefy, and over the dongle's own Wi-Fi.
+control from an iPhone in Bluefy, and over the dongle's own Wi-Fi
+(on at boot, default password).
 
 If the screen on another board is blank, mirrored or the wrong colours, adjust the TFT flags in
 `platformio.ini`.
 
 ## Not verified yet
 
+- Setting your own Wi-Fi password from the page.
 - Behaviour in real BIOSes, and how quickly the phone reconnects after the target reboots.
 
 ## Ideas

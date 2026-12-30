@@ -9,7 +9,8 @@
 // a short press of the button) and must type the 6-digit code shown on the
 // dongle's screen. Hold the button 5 s to forget all paired phones.
 //
-// Wi-Fi control (wifi_ctl.cpp) is off at boot; double-press the button for it.
+// Wi-Fi control (wifi_ctl.cpp) is on at boot; double-press the button to switch
+// it off or on. Its password shows for 2 minutes after boot or a short press.
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -72,6 +73,8 @@ static volatile uint32_t shownPasskey = 0;     // 0 = none on screen
 static volatile bool newPairingAttempt = false;
 static volatile uint8_t hostLeds = 0;
 static volatile bool uiDirty = true;
+static uint32_t wifiInfoUntil = 0;   // password on screen until then; 0 = hidden
+static bool wifiInfoForced = false;  // button pressed: show it even if a device has joined
 static volatile bool releasePending = false;  // the Wi-Fi page went away
 
 static bool pairingOpen() {
@@ -254,9 +257,45 @@ static void drawQr(esp_qrcode_handle_t qr) {  // right-hand side, 2 px per modul
       if (esp_qrcode_get_module(qr, x, y)) tft.fillRect(x0 + 8 + x * 2, y0 + y * 2, 2, 2, TFT_BLACK);
 }
 
+static bool wifiInfoOpen() { return wifiInfoUntil && (int32_t)(wifiInfoUntil - millis()) > 0; }
+static void showWifiInfo(bool forced) {
+  wifiInfoUntil = (millis() + PAIR_WINDOW_MS) | 1;
+  wifiInfoForced = forced;
+  uiDirty = true;
+}
+
+// The password in the space left of the QR code: two lines, smaller font if needed.
+static void drawPassword(int x, int y, int width) {
+  const char *pw = wifiCtlPassword();
+  for (int font = 2; font >= 1; font--) {
+    String line[2];
+    int n = 0;
+    for (const char *c = pw; *c && n < 2; c++) {
+      if (tft.textWidth(line[n] + *c, font) > width && ++n == 2) break;
+      line[n] += *c;
+    }
+    if (n == 2 && font == 2) continue;
+    tft.drawString(line[0], x, y, font);
+    tft.drawString(line[1], x, y + (font == 2 ? 15 : 10), font);
+    return;
+  }
+}
+
 static void drawWifiUi() {
   char text[64];
-  bool joined = wifiCtlJoined();
+  bool joined = wifiCtlStations() > 0 && !(wifiInfoForced && wifiInfoOpen());
+  if (!joined && !wifiInfoOpen()) {  // nobody here, password hidden
+    tft.fillScreen(TFT_BLACK);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(TFT_MAGENTA, TFT_BLACK);
+    tft.drawString("Wi-Fi ready", 4, 8, 4);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString(String("Join ") + wifiCtlSsid(), 4, 38, 2);
+    tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    tft.drawString("press for password", 4, 64, 1);
+    setLed(15, 0, 15);
+    return;
+  }
   if (joined) strlcpy(text, "http://192.168.4.1", sizeof text);
   else snprintf(text, sizeof text, "WIFI:T:WPA;S:%s;P:%s;;", wifiCtlSsid(), wifiCtlPassword());
   esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
@@ -271,15 +310,17 @@ static void drawWifiUi() {
   tft.drawString(joined ? "Joined" : "Wi-Fi", 2, 2, 2);
   tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
   tft.drawString(joined ? "now open" : wifiCtlSsid(), 2, 22, 1);
-  tft.drawString(joined ? "in a browser" : "password:", 2, joined ? 58 : 34, 1);
+  tft.drawString(joined ? "in a browser" : "password:", 2, joined ? 58 : 33, 1);
+  if (!joined && pairingOpen()) tft.drawString("BT pairing on", 2, 72, 1);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);
   if (joined) tft.drawString("192.168.4.1", 2, 40, 1);
-  else tft.drawString(wifiCtlPassword(), 2, 48, 2);
+  else drawPassword(2, 43, 82);
   setLed(30, 0, 30);
 }
 
 static void drawUi() {
-  if (wifiCtlOn() && !wifiCtlControlled() && !shownPasskey) {
+  if (wifiCtlOn() && !shownPasskey &&
+      (!wifiCtlControlled() || (wifiInfoForced && wifiInfoOpen()))) {
     drawWifiUi();
     return;
   }
@@ -341,6 +382,7 @@ static void handleButton() {
     firstPressAt = 0;
     NimBLEDevice::deleteAllBonds();
     wifiCtlForget();
+    showWifiInfo(true);
     if (server && server->getConnectedCount()) server->disconnect(server->getPeerInfo(0).getConnHandle());
     pairWindowUntil = millis() + PAIR_WINDOW_MS;
     uiDirty = true;
@@ -349,6 +391,7 @@ static void handleButton() {
       if (firstPressAt) {
         firstPressAt = 0;
         wifiCtlToggle();
+        if (wifiCtlOn()) showWifiInfo(false);
       } else {
         firstPressAt = millis() | 1;
       }
@@ -358,7 +401,7 @@ static void handleButton() {
   if (firstPressAt && !down && millis() - firstPressAt > DOUBLE_PRESS_MS) {  // single press
     firstPressAt = 0;
     pairWindowUntil = millis() + PAIR_WINDOW_MS;
-    uiDirty = true;
+    showWifiInfo(true);
   }
 }
 
@@ -416,6 +459,8 @@ void setup() {
   adv->start();
 
   wifiCtlInit({wifiCommand, wifiGone, wifiChanged});
+  wifiCtlToggle();  // Wi-Fi is the default way in
+  showWifiInfo(false);
 
   // First boot (no phones paired yet): open the pairing window automatically.
   if (NimBLEDevice::getNumBonds() == 0) pairWindowUntil = millis() + PAIR_WINDOW_MS;
@@ -447,7 +492,15 @@ void loop() {
     pairWindowUntil = 0;
     uiDirty = true;
   }
-  if (pairingOpen() && millis() - lastTick > 1000) uiDirty = true;
+  if (wifiInfoUntil && !wifiInfoOpen()) {
+    wifiInfoUntil = 0;
+    uiDirty = true;
+  }
+  static int lastStations = 0;
+  if (wifiCtlStations() > lastStations) wifiInfoForced = false;  // they're in: show the address
+  lastStations = wifiCtlStations();
+  // Countdown (only on the Bluetooth screen; the Wi-Fi one would flicker)
+  if (pairingOpen() && !wifiCtlOn() && millis() - lastTick > 1000) uiDirty = true;
   if (uiDirty) {
     uiDirty = false;
     lastTick = millis();

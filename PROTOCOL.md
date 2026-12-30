@@ -31,4 +31,5 @@ Same commands and status text, over a WebSocket at `ws://192.168.4.1/ws`:
 1. `GET /token` returns a 32-character token (new each time Wi-Fi is turned on).
 2. The first message must be binary: `0xF0` followed by the token. Anything else closes the socket.
 3. After that, each binary message is one command, up to 244 bytes. Status arrives as text messages.
-4. Send a ping (`0x07`) at least every 10 s, or the dongle releases all keys and disconnects.
+4. `0xF1` followed by 8–20 ASCII characters sets a new network password and restarts the network.
+5. Send a ping (`0x07`) at least every 10 s, or the dongle releases all keys and disconnects.

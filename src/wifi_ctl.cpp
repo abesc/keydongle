@@ -1,4 +1,6 @@
-// Security: the network password is random and shown only on the dongle's screen.
+// Security: the default network password is public (it's right here), so anyone in
+// range can take control until you set your own from the page. Your own password is
+// stored on the dongle only.
 // Commands need a per-session token that only a page served by the dongle can
 // read, so another website open on the phone can't send keystrokes.
 
@@ -9,35 +11,46 @@
 #include <lwip/sockets.h>
 
 static const char *SSID = "KeyDongle";
+static const char *DEFAULT_PASSWORD = "87654321";
 static const char *HOST = "192.168.4.1";                  // also in docs/index.html
-static const uint32_t IDLE_OFF_MS = 5 * 60 * 1000;        // nobody controlling
-static const uint32_t IDLE_OFF_CTL_MS = 30 * 60 * 1000;   // page open but unused
 static const uint32_t PAGE_TIMEOUT_MS = 10000;            // the page pings every 3 s
-static const uint8_t OP_PING = 0x07;
 static const uint8_t OP_AUTH = 0xF0;                      // Wi-Fi only: first message, + token
+static const uint8_t OP_SET_PASSWORD = 0xF1;              // Wi-Fi only: + new password
+static const size_t PW_MIN = 8, PW_MAX = 20;              // WPA2 minimum; most that fits the screen
 
 extern const uint8_t pageStart[] asm("_binary_docs_index_html_start");
 extern const uint8_t pageEnd[] asm("_binary_docs_index_html_end");
 
 static WifiCtlHooks hooks;
 static httpd_handle_t httpd = nullptr;
-static char password[11];
+static char password[PW_MAX + 1];
+static char pendingPassword[PW_MAX + 1];
+static volatile bool passwordPending = false;
 static char token[33];
 static volatile bool on = false;
 static volatile int ctlFd = -1;  // socket of the one authorised page
 static volatile uint32_t lastSeen = 0;
-static volatile uint32_t lastUse = 0;
 static int stations = 0;
 
-static void newPassword() {
-  // 10 characters, no look-alikes, nothing wide (it has to fit on the screen). About 48 bits.
-  static const char set[] = "abcdefghjknpqrstuvxyz23456789";
-  for (int i = 0; i < 10; i++) password[i] = set[esp_random() % (sizeof set - 1)];
-  password[10] = 0;
+static void savePassword() {
   Preferences p;
   p.begin("wifictl", false);
   p.putString("pw", password);
   p.end();
+}
+
+static bool passwordOk(const char *s, size_t len) {
+  if (len < PW_MIN || len > PW_MAX) return false;
+  for (size_t i = 0; i < len; i++) {
+    // No spaces, and none of the characters that need escaping in a Wi-Fi QR code
+    if (s[i] <= ' ' || s[i] > '~' || strchr("\\;,:\"", s[i])) return false;
+  }
+  return true;
+}
+
+static void resetPassword() {
+  strlcpy(password, DEFAULT_PASSWORD, sizeof password);
+  savePassword();
 }
 
 static bool hostOk(httpd_req_t *req) {  // refuse DNS-rebinding tricks
@@ -74,7 +87,7 @@ static esp_err_t wsHandler(httpd_req_t *req) {
   if (fd != ctlFd) {
     if (f.len != 33 || buf[0] != OP_AUTH || memcmp(buf + 1, token, 32)) return ESP_FAIL;
     int old = ctlFd;
-    lastSeen = lastUse = millis();
+    lastSeen = millis();
     ctlFd = fd;  // the newest page takes over
     if (old >= 0) {
       hooks.controllerGone();
@@ -85,7 +98,14 @@ static esp_err_t wsHandler(httpd_req_t *req) {
   }
 
   lastSeen = millis();
-  if (buf[0] != OP_PING) lastUse = millis();
+  if (buf[0] == OP_SET_PASSWORD) {
+    if (passwordOk((char *)buf + 1, f.len - 1) && !passwordPending) {
+      memcpy(pendingPassword, buf + 1, f.len - 1);
+      pendingPassword[f.len - 1] = 0;
+      passwordPending = true;  // loop() restarts the network; this task can't stop itself
+    }
+    return ESP_OK;
+  }
   // While USB is busy typing, wait. TCP then slows the page down, so no text is lost.
   uint32_t t0 = millis();
   while (on && !hooks.command(buf, f.len) && millis() - t0 < 3000) {}
@@ -96,7 +116,6 @@ static esp_err_t wsHandler(httpd_req_t *req) {
 static void onSocketClose(httpd_handle_t, int fd) {
   if (fd == ctlFd) {
     ctlFd = -1;
-    lastUse = millis();
     hooks.controllerGone();
     hooks.changed();
   }
@@ -131,7 +150,7 @@ static void start() {
   for (int i = 0; i < 4; i++) snprintf(token + i * 8, 9, "%08lx", (unsigned long)esp_random());
 
   WiFi.persistent(false);
-  if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(SSID, password, 1, 0, 2, false, WIFI_AUTH_WPA2_PSK)) {
+  if (!WiFi.mode(WIFI_AP) || !WiFi.softAP(SSID, password, 1, 0, 4, false, WIFI_AUTH_WPA2_PSK)) {
     stop();
     return;
   }
@@ -163,7 +182,6 @@ static void start() {
   ws.is_websocket = true;
   httpd_register_uri_handler(httpd, &ws);
 
-  lastUse = millis();
   on = true;
   hooks.changed();
 }
@@ -174,29 +192,35 @@ void wifiCtlInit(const WifiCtlHooks &h) {
   p.begin("wifictl", false);
   String saved = p.getString("pw", "");
   p.end();
-  if (saved.length() == 10) strlcpy(password, saved.c_str(), sizeof password);
-  else newPassword();
+  if (passwordOk(saved.c_str(), saved.length())) strlcpy(password, saved.c_str(), sizeof password);
+  else resetPassword();
 }
 
 void wifiCtlToggle() { on ? stop() : start(); }
 
 void wifiCtlForget() {
-  if (on) stop();
-  newPassword();
+  bool was = on;
+  if (was) stop();
+  resetPassword();
+  if (was) start();
 }
 
 void wifiCtlLoop() {
   if (!on) return;
+  if (passwordPending) {
+    stop();
+    strlcpy(password, pendingPassword, sizeof password);
+    passwordPending = false;
+    savePassword();
+    start();
+    return;
+  }
   uint32_t now = millis();
   int fd = ctlFd;
-  // Signed: the web server's task may have updated these just after `now` was read.
+  // Signed: the web server's task may have updated it just after `now` was read.
   if (fd >= 0 && (int32_t)(now - lastSeen) > (int32_t)PAGE_TIMEOUT_MS) {
     lastSeen = now;  // don't ask again while the close is pending
     httpd_sess_trigger_close(httpd, fd);
-  }
-  if ((int32_t)(now - lastUse) > (int32_t)(fd >= 0 ? IDLE_OFF_CTL_MS : IDLE_OFF_MS)) {
-    stop();
-    return;
   }
   static uint32_t lastPoll = 0;
   if (now - lastPoll > 500) {
@@ -217,6 +241,6 @@ void wifiCtlStatus(const char *text) {
 
 bool wifiCtlOn() { return on; }
 bool wifiCtlControlled() { return ctlFd >= 0; }
-bool wifiCtlJoined() { return stations > 0; }
+int wifiCtlStations() { return stations; }
 const char *wifiCtlSsid() { return SSID; }
 const char *wifiCtlPassword() { return password; }

@@ -69,6 +69,7 @@
   <button data-tab="pad" class="active">Trackpad</button>
   <button data-tab="keys">Keys</button>
   <button data-tab="text">Text</button>
+  <button data-tab="wifi" id="wifiTab" hidden>Wi-Fi</button>
 </nav>
 <main>
   <!-- Trackpad + live typing -->
@@ -121,6 +122,16 @@
     <div class="label">Saved</div>
     <div class="scroll" id="snips"></div>
   </section>
+
+  <!-- Wi-Fi password (only when served by the dongle) -->
+  <section id="tab-wifi">
+    <div class="label">Change Wi-Fi password</div>
+    <input id="newPw" placeholder="New password" maxlength="20" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <button class="primary" id="savePw">Save</button>
+    <div class="note">8 to 20 characters, no spaces or \ ; , : &quot;. Anyone who knows it can type on this computer, so
+      use one you don’t use elsewhere. It is stored on the dongle. To go back to the default, 87654321, hold the dongle’s
+      button for 5 seconds (this also forgets Bluetooth phones).</div>
+  </section>
 </main>
 
 <script>
@@ -141,7 +152,7 @@ let dev = null, cmdChar = null, connected = false;
 
 // Served by the dongle itself: talk over its Wi-Fi. Anywhere else: Bluetooth.
 const WIFI = location.protocol === 'http:' && location.hostname === '192.168.4.1';
-const OP_AUTH = 0xF0;
+const OP_AUTH = 0xF0, OP_SET_PASSWORD = 0xF1;
 let ws = null, wantWifi = WIFI;
 
 // ---------- BLE ----------
@@ -427,7 +438,19 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { stopSpam(); dragLock = false; buttons = 0; $('dragBtn').classList.remove('on'); send([OP.RELEASE]); }
   else if (wantWifi && !ws) connectWifi();
 });
-if (WIFI) connectWifi();
+if (WIFI) {
+  $('wifiTab').hidden = false;
+  $('savePw').onclick = () => {
+    const pw = $('newPw').value;
+    if (!/^[!-~]{8,20}$/.test(pw) || /[\\;,:"]/.test(pw)) return say('Use 8 to 20 characters, without spaces or \\ ; , : "', true);
+    if (!connected) return say('Connect first.', true);
+    send([OP_SET_PASSWORD, ...new TextEncoder().encode(pw)]);
+    wantWifi = false;  // the network is about to restart
+    $('newPw').value = '';
+    say('Password sent. Join KeyDongle again with the new one, then tap Connect.');
+  };
+  connectWifi();
+}
 </script>
 </body>
 </html>
