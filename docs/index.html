@@ -139,6 +139,11 @@ const CHUNK = 180;  // stays under iOS's usual 185-byte MTU
 const $ = id => document.getElementById(id);
 let dev = null, cmdChar = null, connected = false;
 
+// Served by the dongle itself: talk over its Wi-Fi. Anywhere else: Bluetooth.
+const WIFI = location.protocol === 'http:' && location.hostname === '192.168.4.1';
+const OP_AUTH = 0xF0;
+let ws = null, wantWifi = WIFI;
+
 // ---------- BLE ----------
 function say(text, err = false) { $('msg').textContent = text; $('msg').className = err ? 'err' : ''; }
 function setConn(state, text) {
@@ -148,7 +153,45 @@ function setConn(state, text) {
   connected = state === 'ok';
 }
 
+// ---------- Wi-Fi ----------
+async function connectWifi() {
+  if (ws) return;
+  wantWifi = true;
+  setConn('busy', 'Connecting…');
+  const sock = ws = new WebSocket(`ws://${location.host}/ws`);
+  sock.binaryType = 'arraybuffer';
+  let pinger = null, seen = performance.now(), ended = false;
+  const end = () => {  // onclose can take minutes to fire if the network vanished
+    if (ended) return;
+    ended = true;
+    clearInterval(pinger);
+    sock.close();
+    if (ws !== sock) return;
+    ws = null;
+    setConn('', 'Disconnected'); stopSpam();
+    if (wantWifi && !document.hidden) say('Tap Connect. If that fails, check that you are on the KeyDongle Wi-Fi.', true);
+  };
+  sock.onclose = end;
+  sock.onmessage = e => {
+    seen = performance.now();
+    if (!connected) { setConn('ok', 'Wi-Fi'); say(''); }
+    showStatus(e.data);
+  };
+  sock.onopen = async () => {
+    try {
+      const token = await (await fetch('/token', { cache: 'no-store' })).text();
+      sock.send(new Uint8Array([OP_AUTH, ...new TextEncoder().encode(token)]));
+    } catch { end(); }
+  };
+  pinger = setInterval(() => {
+    if (performance.now() - seen > 12000) return end();
+    if (connected && ws === sock) sock.send(new Uint8Array([OP.PING]));
+  }, 3000);
+}
+function disconnectWifi() { wantWifi = false; send([OP.RELEASE]); ws?.close(); }
+
 async function connect() {
+  if (WIFI) return connectWifi();
   if (!navigator.bluetooth) {
     say('This browser has no Web Bluetooth. On iPhone, open this page in the Bluefy app.', true);
     return;
@@ -162,9 +205,10 @@ async function connect() {
     const svc = await gatt.getPrimaryService(SERVICE);
     cmdChar = await svc.getCharacteristic(CMD);
     const st = await svc.getCharacteristic(STATUS);
-    st.addEventListener('characteristicvaluechanged', e => showStatus(e.target.value));
+    const text = dv => new TextDecoder().decode(dv);
+    st.addEventListener('characteristicvaluechanged', e => showStatus(text(e.target.value)));
     await st.startNotifications();        // needs an encrypted link: triggers pairing
-    showStatus(await st.readValue());
+    showStatus(text(await st.readValue()));
     setConn('ok', dev.name || 'Connected');
     say('');
   } catch (e) {
@@ -174,10 +218,10 @@ async function connect() {
   }
 }
 function onDisconnected() { cmdChar = null; setConn('', 'Disconnected'); stopSpam(); }
-$('connectBtn').onclick = () => connected && dev ? dev.gatt.disconnect() : connect();
+$('connectBtn').onclick = () => !connected ? connect() : WIFI ? disconnectWifi() : dev.gatt.disconnect();
 
-function showStatus(dv) {
-  const s = Object.fromEntries(new TextDecoder().decode(dv).split(';').map(kv => kv.split('=')));
+function showStatus(text) {
+  const s = Object.fromEntries(text.split(';').map(kv => kv.split('=')));
   $('hostPill').textContent = s.usb === '0' ? 'no USB' : s.host === 'bios' ? 'BIOS' : 'OS';
   $('capsPill').classList.toggle('on', s.caps === '1');
 }
@@ -185,6 +229,10 @@ function showStatus(dv) {
 // GATT allows one operation at a time: serialize every write.
 let chain = Promise.resolve();
 function send(bytes) {
+  if (WIFI) {
+    if (connected && ws?.readyState === 1) ws.send(new Uint8Array(bytes));
+    return Promise.resolve();
+  }
   if (!cmdChar) return Promise.resolve();
   const data = new Uint8Array(bytes);
   chain = chain.then(() => cmdChar.writeValueWithoutResponse(data)).catch(e => say('Send failed: ' + e.message, true));
@@ -288,6 +336,8 @@ let acc = { x: 0, y: 0, w: 0 }, flushPending = false;
 let gesture = null;  // {start, maxFingers, moved}
 
 function mouseFlush() {
+  // Wi-Fi congested: keep adding up the movement instead of queueing stale steps
+  if (ws && ws.bufferedAmount > 64) { setTimeout(mouseFlush, 16); return; }
   flushPending = false;
   while (acc.x || acc.y || acc.w) {
     const clamp = v => Math.max(-127, Math.min(127, Math.trunc(v)));
@@ -375,7 +425,9 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 // Release everything if the page is hidden mid-gesture.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { stopSpam(); dragLock = false; buttons = 0; $('dragBtn').classList.remove('on'); send([OP.RELEASE]); }
+  else if (wantWifi && !ws) connectWifi();
 });
+if (WIFI) connectWifi();
 </script>
 </body>
 </html>

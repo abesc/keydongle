@@ -8,6 +8,8 @@
 // New phones can only pair while the pairing window is open (first boot, or
 // a short press of the button) and must type the 6-digit code shown on the
 // dongle's screen. Hold the button 5 s to forget all paired phones.
+//
+// Wi-Fi control (wifi_ctl.cpp) is off at boot; double-press the button for it.
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -17,6 +19,8 @@
 #include "USBHIDMouse.h"
 #include "USBHIDConsumerControl.h"
 #include "esp32-hal-tinyusb.h"
+#include "qrcode.h"
+#include "wifi_ctl.h"
 
 // ---------- pins (T-Dongle S3) ----------
 static const int PIN_BUTTON = 0;   // the only button (also BOOT)
@@ -42,6 +46,7 @@ enum : uint8_t {
 
 static const uint32_t PAIR_WINDOW_MS = 120000;
 static const uint32_t FORGET_HOLD_MS = 5000;
+static const uint32_t DOUBLE_PRESS_MS = 400;
 
 USBHIDKeyboard Keyboard;
 USBHIDRelativeMouse Mouse;
@@ -67,6 +72,7 @@ static volatile uint32_t shownPasskey = 0;     // 0 = none on screen
 static volatile bool newPairingAttempt = false;
 static volatile uint8_t hostLeds = 0;
 static volatile bool uiDirty = true;
+static volatile bool releasePending = false;  // the Wi-Fi page went away
 
 static bool pairingOpen() {
   return pairWindowUntil && (int32_t)(pairWindowUntil - millis()) > 0;
@@ -102,6 +108,7 @@ static void pushStatus() {
            (hostLeds & 0x02) ? 1 : 0, (hostLeds & 0x01) ? 1 : 0);
   statusChar->setValue((uint8_t *)buf, strlen(buf));
   if (bleSecure) statusChar->notify();
+  wifiCtlStatus(buf);
 }
 
 // ---------- BLE callbacks ----------
@@ -227,8 +234,55 @@ static void runCommand(const Msg &m) {
   }
 }
 
+// ---------- Wi-Fi control hooks (called from the web server's task) ----------
+static bool wifiCommand(const uint8_t *data, size_t len) {
+  Msg m;
+  m.len = min<size_t>(len, sizeof m.data);
+  memcpy(m.data, data, m.len);
+  return xQueueSend(cmdQueue, &m, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+static void wifiGone() { releasePending = true; }
+static void wifiChanged() { uiDirty = true; }
+
 // ---------- screen ----------
+static void drawQr(esp_qrcode_handle_t qr) {  // right-hand side, 2 px per module
+  int n = esp_qrcode_get_size(qr), side = n * 2 + 16;
+  int x0 = 160 - side, y0 = (80 - n * 2) / 2;
+  tft.fillRect(x0, 0, side, 80, TFT_WHITE);
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++)
+      if (esp_qrcode_get_module(qr, x, y)) tft.fillRect(x0 + 8 + x * 2, y0 + y * 2, 2, 2, TFT_BLACK);
+}
+
+static void drawWifiUi() {
+  char text[64];
+  bool joined = wifiCtlJoined();
+  if (joined) strlcpy(text, "http://192.168.4.1", sizeof text);
+  else snprintf(text, sizeof text, "WIFI:T:WPA;S:%s;P:%s;;", wifiCtlSsid(), wifiCtlPassword());
+  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+  cfg.display_func = drawQr;
+  cfg.max_qrcode_version = 3;  // 29 modules: the most that fits
+  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+
+  tft.fillScreen(TFT_BLACK);
+  esp_qrcode_generate(&cfg, text);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(TFT_MAGENTA, TFT_BLACK);
+  tft.drawString(joined ? "Joined" : "Wi-Fi", 2, 2, 2);
+  tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  tft.drawString(joined ? "now open" : wifiCtlSsid(), 2, 22, 1);
+  tft.drawString(joined ? "in a browser" : "password:", 2, joined ? 58 : 34, 1);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  if (joined) tft.drawString("192.168.4.1", 2, 40, 1);
+  else tft.drawString(wifiCtlPassword(), 2, 48, 2);
+  setLed(30, 0, 30);
+}
+
 static void drawUi() {
+  if (wifiCtlOn() && !wifiCtlControlled() && !shownPasskey) {
+    drawWifiUi();
+    return;
+  }
   tft.fillScreen(TFT_BLACK);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
@@ -248,6 +302,11 @@ static void drawUi() {
     snprintf(k, sizeof k, "%06lu", (unsigned long)shownPasskey);
     tft.drawString(k, 4, 42, 4);
     setLed(40, 30, 0);
+  } else if (wifiCtlControlled()) {
+    tft.setTextColor(TFT_GREEN, TFT_BLACK);
+    tft.drawString("Wi-Fi", 4, 24, 4);
+    tft.drawString("Connected", 4, 54, 2);
+    setLed(0, 40, 0);
   } else if (bleSecure) {
     tft.setTextColor(TFT_GREEN, TFT_BLACK);
     tft.drawString("Connected", 4, 30, 4);
@@ -263,7 +322,7 @@ static void drawUi() {
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
     tft.drawString(bleConnected ? "Securing..." : "Waiting", 4, 30, 4);
     tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
-    tft.drawString("press btn to pair", 4, 62, 1);
+    tft.drawString("press: pair   twice: Wi-Fi", 2, 64, 1);
     setLed(0, 0, 10);
   }
 }
@@ -272,22 +331,34 @@ static void drawUi() {
 static void handleButton() {
   static uint32_t downAt = 0;
   static bool forgotten = false;
+  static uint32_t firstPressAt = 0;  // waiting to see if a second press follows
   bool down = digitalRead(PIN_BUTTON) == LOW;
   if (down && !downAt) {
     downAt = millis();
     forgotten = false;
   } else if (down && !forgotten && millis() - downAt > FORGET_HOLD_MS) {
     forgotten = true;
+    firstPressAt = 0;
     NimBLEDevice::deleteAllBonds();
+    wifiCtlForget();
     if (server && server->getConnectedCount()) server->disconnect(server->getPeerInfo(0).getConnHandle());
     pairWindowUntil = millis() + PAIR_WINDOW_MS;
     uiDirty = true;
   } else if (!down && downAt) {
     if (!forgotten && millis() - downAt > 30) {  // short press (debounced)
-      pairWindowUntil = millis() + PAIR_WINDOW_MS;
-      uiDirty = true;
+      if (firstPressAt) {
+        firstPressAt = 0;
+        wifiCtlToggle();
+      } else {
+        firstPressAt = millis() | 1;
+      }
     }
     downAt = 0;
+  }
+  if (firstPressAt && !down && millis() - firstPressAt > DOUBLE_PRESS_MS) {  // single press
+    firstPressAt = 0;
+    pairWindowUntil = millis() + PAIR_WINDOW_MS;
+    uiDirty = true;
   }
 }
 
@@ -344,6 +415,8 @@ void setup() {
   adv->setScanResponseData(scanData);
   adv->start();
 
+  wifiCtlInit({wifiCommand, wifiGone, wifiChanged});
+
   // First boot (no phones paired yet): open the pairing window automatically.
   if (NimBLEDevice::getNumBonds() == 0) pairWindowUntil = millis() + PAIR_WINDOW_MS;
 }
@@ -352,8 +425,13 @@ void loop() {
   Msg m;
   // Drain commands quickly; a short wait keeps the loop responsive.
   while (xQueueReceive(cmdQueue, &m, pdMS_TO_TICKS(5)) == pdTRUE) runCommand(m);
+  if (releasePending) {
+    releasePending = false;
+    releaseAll();
+  }
 
   handleButton();
+  wifiCtlLoop();
 
   // Refresh the screen on change, once a second while counting down, and
   // when the USB host state changes (plugged in, BIOS -> OS).
