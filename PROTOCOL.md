@@ -21,7 +21,8 @@ Every command is one write. The first byte is the opcode. Writes are executed in
 | `0x06` | Release all | – | Also sent automatically when the phone disconnects. |
 | `0x07` | Ping | – | Makes the dongle push a status update. |
 
-Status is ASCII, e.g. `host=os;usb=1;caps=0;num=1`. `host=bios` means the host asked
+Status is ASCII, e.g. `host=os;usb=1;caps=0;num=1;temp=52`. `temp` is the chip's own
+temperature in °C, not the case's. `host=bios` means the host asked
 for HID boot protocol (BIOS/UEFI): only the keyboard works there.
 
 ## Wi-Fi

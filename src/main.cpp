@@ -48,6 +48,10 @@ enum : uint8_t {
 static const uint32_t PAIR_WINDOW_MS = 120000;
 static const uint32_t FORGET_HOLD_MS = 5000;
 static const uint32_t DOUBLE_PRESS_MS = 400;
+static const uint32_t SCREEN_DIM_MS = 30000;
+static const uint32_t SCREEN_OFF_MS = 60000;
+static const uint8_t SCREEN_BRIGHT = 120;  // of 255
+static const uint8_t SCREEN_DIM = 20;
 
 USBHIDKeyboard Keyboard;
 USBHIDRelativeMouse Mouse;
@@ -75,6 +79,9 @@ static volatile uint8_t hostLeds = 0;
 static volatile bool uiDirty = true;
 static uint32_t wifiInfoUntil = 0;   // password on screen until then; 0 = hidden
 static bool wifiInfoForced = false;  // button pressed: show it even if a device has joined
+static uint32_t screenOnAt = 0;      // last reason to light the screen
+static uint8_t screenLevel = 0;      // 0 = dark
+static volatile int chipTemp = 0;    // deg C
 static volatile bool releasePending = false;  // the Wi-Fi page went away
 
 static bool pairingOpen() {
@@ -106,9 +113,9 @@ static void setLed(uint8_t r, uint8_t g, uint8_t b) {
 static void pushStatus() {
   if (!statusChar) return;
   char buf[64];
-  snprintf(buf, sizeof buf, "host=%s;usb=%d;caps=%d;num=%d",
+  snprintf(buf, sizeof buf, "host=%s;usb=%d;caps=%d;num=%d;temp=%d",
            hostInBootProtocol() ? "bios" : "os", tud_mounted() ? 1 : 0,
-           (hostLeds & 0x02) ? 1 : 0, (hostLeds & 0x01) ? 1 : 0);
+           (hostLeds & 0x02) ? 1 : 0, (hostLeds & 0x01) ? 1 : 0, chipTemp);
   statusChar->setValue((uint8_t *)buf, strlen(buf));
   if (bleSecure) statusChar->notify();
   wifiCtlStatus(buf);
@@ -247,6 +254,17 @@ static bool wifiCommand(const uint8_t *data, size_t len) {
 static void wifiGone() { releasePending = true; }
 static void wifiChanged() { uiDirty = true; }
 
+// ---------- backlight ----------
+static void setScreen(uint8_t level) {
+  if (level == screenLevel) return;
+  screenLevel = level;
+  ledcWrite(TFT_BL, 255 - level);  // active low
+}
+static void wakeScreen() {
+  screenOnAt = millis();
+  setScreen(SCREEN_BRIGHT);
+}
+
 // ---------- screen ----------
 static void drawQr(esp_qrcode_handle_t qr) {  // right-hand side, 2 px per module
   int n = esp_qrcode_get_size(qr), side = n * 2 + 16;
@@ -372,11 +390,14 @@ static void drawUi() {
 static void handleButton() {
   static uint32_t downAt = 0;
   static bool forgotten = false;
+  static bool wasDark = false;       // a single press on a dark screen only wakes it
   static uint32_t firstPressAt = 0;  // waiting to see if a second press follows
   bool down = digitalRead(PIN_BUTTON) == LOW;
   if (down && !downAt) {
     downAt = millis();
     forgotten = false;
+    if (!firstPressAt) wasDark = !screenLevel;
+    wakeScreen();
   } else if (down && !forgotten && millis() - downAt > FORGET_HOLD_MS) {
     forgotten = true;
     firstPressAt = 0;
@@ -400,6 +421,7 @@ static void handleButton() {
   }
   if (firstPressAt && !down && millis() - firstPressAt > DOUBLE_PRESS_MS) {  // single press
     firstPressAt = 0;
+    if (wasDark) return;
     pairWindowUntil = millis() + PAIR_WINDOW_MS;
     showWifiInfo(true);
   }
@@ -412,6 +434,8 @@ void setup() {
   setLed(0, 0, 10);
 
   tft.init();
+  ledcAttach(TFT_BL, 5000, 8);
+  wakeScreen();
   tft.setRotation(1);  // landscape, USB plug on the left; use 3 to flip
   tft.fillScreen(TFT_BLACK);
 
@@ -496,6 +520,27 @@ void loop() {
     wifiInfoUntil = 0;
     uiDirty = true;
   }
+  // Light the screen when something worth seeing happens; dim, then go dark, after that.
+  static int lastState = -1;
+  int state = host | bleSecure << 2 | wifiCtlControlled() << 3 | (shownPasskey != 0) << 4 |
+              wifiCtlStations() << 5;
+  if (state != lastState) {
+    lastState = state;
+    wakeScreen();
+  }
+  uint32_t idle = millis() - screenOnAt;
+  if (screenLevel && !shownPasskey) {
+    if (idle > SCREEN_OFF_MS && !pairingOpen() && !wifiInfoOpen()) setScreen(0);
+    else if (idle > SCREEN_DIM_MS) setScreen(SCREEN_DIM);
+  }
+
+  static uint32_t lastTemp = 0;
+  if (!lastTemp || millis() - lastTemp > 5000) {
+    lastTemp = millis() | 1;
+    chipTemp = lroundf(temperatureRead());
+    pushStatus();
+  }
+
   static int lastStations = 0;
   if (wifiCtlStations() > lastStations) wifiInfoForced = false;  // they're in: show the address
   lastStations = wifiCtlStations();

@@ -73,13 +73,19 @@ pairing window no code is shown, and any bond made anyway is deleted at once.
 | Joined | magenta | open the page |
 | Connected | green | ready |
 
+The screen dims after 30 seconds, goes dark after a minute (or 2 minutes while the password or
+pairing is open), and lights up when something changes. When it is dark, a short press only wakes it. The LED stays on.
+
+It is normal for the dongle to run warm. The page shows the chip temperature, which is hotter than
+the outside of the case.
+
 Top right shows `OS`, `BIOS` (boot protocol: keyboard only, mouse ignored) or `no USB`.
 
 ## Tested
 
 2026-12-30, on a real T-Dongle S3: flashing, the screen, USB keyboard and mouse on a Mac, and
-control from an iPhone in Bluefy, and over the dongle's own Wi-Fi
-(on at boot, default password).
+control from an iPhone in Bluefy and over the dongle's own Wi-Fi (on at boot, default password),
+the 80 MHz clock, screen dimming and sleep, and the temperature reading.
 
 If the screen on another board is blank, mirrored or the wrong colours, adjust the TFT flags in
 `platformio.ini`.

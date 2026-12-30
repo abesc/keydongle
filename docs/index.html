@@ -20,7 +20,7 @@
     user-select: none; -webkit-user-select: none; overscroll-behavior: none; }
   header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
   header h1 { font-size: 17px; margin: 0; font-weight: 600; flex: 1; }
-  #status { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  #status { margin-right: auto; white-space: nowrap; font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
   .dot.ok { background: var(--ok); } .dot.busy { background: var(--warn); }
   .pill { font-size: 11px; padding: 2px 6px; border-radius: 99px; background: var(--key); color: var(--muted); }
@@ -61,7 +61,8 @@
 <header>
   <h1>KeyDongle</h1>
   <div id="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span>
-    <span class="pill" id="hostPill">—</span><span class="pill" id="capsPill">CAPS</span></div>
+    <span class="pill" id="hostPill">—</span><span class="pill" id="capsPill">CAPS</span>
+    <span class="pill" id="tempPill" title="Chip temperature" hidden></span></div>
   <button class="primary" id="connectBtn">Connect</button>
 </header>
 <div id="msg"></div>
@@ -162,6 +163,8 @@ function setConn(state, text) {
   $('statusText').textContent = text;
   $('connectBtn').textContent = state === 'ok' ? 'Disconnect' : 'Connect';
   connected = state === 'ok';
+  document.querySelector('h1').hidden = connected;  // make room for the status
+  if (!connected) $('tempPill').hidden = true;
 }
 
 // ---------- Wi-Fi ----------
@@ -235,6 +238,8 @@ function showStatus(text) {
   const s = Object.fromEntries(text.split(';').map(kv => kv.split('=')));
   $('hostPill').textContent = s.usb === '0' ? 'no USB' : s.host === 'bios' ? 'BIOS' : 'OS';
   $('capsPill').classList.toggle('on', s.caps === '1');
+  $('tempPill').hidden = !+s.temp;
+  $('tempPill').textContent = s.temp + '°C';
 }
 
 // GATT allows one operation at a time: serialize every write.
