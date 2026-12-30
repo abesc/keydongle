@@ -48,10 +48,16 @@ pairing window no code is shown, and any bond made anyway is deleted at once.
 
 Top right shows `OS`, `BIOS` (boot protocol: keyboard only, mouse ignored) or `no USB`.
 
+## Tested
+
+2026-12-30, on a real T-Dongle S3: flashing, the screen, USB keyboard and mouse on a Mac, and
+control from an iPhone in Bluefy.
+
+If the screen on another board is blank, mirrored or the wrong colours, adjust the TFT flags in
+`platformio.ini`.
+
 ## Not verified yet
 
-- LCD pins and colour order come from LilyGO's published pin map. If the screen is blank,
-  mirrored or the wrong colours, adjust the TFT flags in `platformio.ini`.
 - Behaviour in real BIOSes, and how quickly the phone reconnects after the target reboots.
 
 ## Ideas
